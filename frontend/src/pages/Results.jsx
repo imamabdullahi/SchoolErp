@@ -1,207 +1,199 @@
 // frontend/src/pages/Results.jsx
 // FULL FILE CONTENT
-
 import React, { useEffect, useState } from 'react';
 import api from '../services/api';
 
 const Results = () => {
+    // STATE
     const [view, setView] = useState('entry'); // 'entry' or 'report'
     const [loading, setLoading] = useState(false);
-
-    // Initial Data
-    const [structure, setStructure] = useState([]); // For Classes
-    const [subjects, setSubjects] = useState([]);
+    
+    // Filters
     const [sessions, setSessions] = useState([]);
-
-    // Entry Mode State
-    const [entryFilter, setEntryFilter] = useState({ classId: '', subjectId: '', sessionId: '', termId: '' });
-    const [studentList, setStudentList] = useState([]); // Students in that class
-    const [scores, setScores] = useState({}); // { studentId: { ca: 20, exam: 60, status: 'draft' } }
-
-    // Report Mode State
-    const [reportFilter, setReportFilter] = useState({ studentId: '', sessionId: '', termId: '' });
-    const [reportCard, setReportCard] = useState([]); // Array of results
-    const [allStudents, setAllStudents] = useState([]); // For dropdown
+    const [terms, setTerms] = useState([]); // Derived from session
+    const [structure, setStructure] = useState([]);
+    const [subjects, setSubjects] = useState([]);
+    
+    // Selection
+    const [filter, setFilter] = useState({ sessionId: '', termId: '', classId: '', subjectId: '' });
+    
+    // Data
+    const [students, setStudents] = useState([]);
+    const [config, setConfig] = useState(null); // The Assessment Rules (CA=40, etc)
+    const [scores, setScores] = useState({}); // { studentId: { "CA": 20, "Exam": 50 } }
+    const [statusMap, setStatusMap] = useState({}); 
 
     useEffect(() => {
         fetchInitial();
     }, []);
 
     const fetchInitial = async () => {
-        try {
-            const [st, sub, sess, allStu] = await Promise.all([
-                api.get('/structure'),
-                api.get('/subjects'),
-                api.get('/academic/calendar'),
-                api.get('/students')
-            ]);
-            setStructure(st.data.sections);
-            setSubjects(sub.data);
-            setSessions(sess.data);
-            setAllStudents(allStu.data);
-        } catch (e) { console.error(e); }
+        const [sess, struct, sub] = await Promise.all([
+            api.get('/academic/calendar'),
+            api.get('/structure'),
+            api.get('/subjects')
+        ]);
+        setSessions(sess.data);
+        setStructure(struct.data.sections);
+        setSubjects(sub.data);
     };
 
-    // --- ENTRY LOGIC ---
-    const loadEntrySheet = async () => {
-        if (!entryFilter.classId || !entryFilter.subjectId) return;
+    // --- LOGIC ---
+    
+    const handleSessionChange = (e) => {
+        const id = e.target.value;
+        const sess = sessions.find(s => s.id == id);
+        setTerms(sess ? sess.Terms : []);
+        setFilter({ ...filter, sessionId: id, termId: '' });
+    };
+
+    const loadSheet = async () => {
+        if (!filter.classId || !filter.subjectId || !filter.termId) return alert("Select all fields");
         setLoading(true);
         try {
-            // 1. Get Students in Class
-            // We filter the allStudents list locally for simplicity, or ideally backend route
-            const classStudents = allStudents.filter(s => s.current_class_id === parseInt(entryFilter.classId));
-            setStudentList(classStudents);
+            // 1. Get Section ID from Class ID (to fetch config)
+            const flatClasses = structure.flatMap(s => s.ClassLevels.map(c => ({...c, sectionId: s.id})));
+            const selectedClass = flatClasses.find(c => c.id == filter.classId);
+            
+            if (!selectedClass) throw new Error("Class not found");
 
-            // 2. Fetch existing results? Ideally yes, but we handle "Upsert" on save.
-            // For now, let's start fresh or rely on teacher knowing.
-        } catch (e) { console.error(e); }
+            // 2. Fetch Config & Students Parallel
+            const [confRes, stuRes] = await Promise.all([
+                api.get(`/assessment/config/${selectedClass.sectionId}`),
+                api.get('/students') // In real app, filter by classId on backend
+            ]);
+
+            setConfig(confRes.data);
+
+            // Filter students locally (Optimization: Backend should do this)
+            const classStudents = stuRes.data.filter(s => s.current_class_id == filter.classId);
+            setStudents(classStudents);
+
+            // 3. Initialize Scores (In real app, fetch existing results here to pre-fill)
+            // For MVP, we assume blank or need a fetch endpoint for existing values
+            
+        } catch (e) { alert(e.response?.data?.error || e.message); }
         setLoading(false);
     };
 
-    const handleScoreChange = (studentId, field, value) => {
+    const handleScoreInput = (studentId, componentName, value) => {
+        const max = config.components.find(c => c.name === componentName)?.max || 100;
+        const numVal = parseFloat(value);
+
+        // VALIDATION
+        if (numVal > max) {
+            alert(`Error: Max score for ${componentName} is ${max}`);
+            return;
+        }
+
         setScores(prev => ({
             ...prev,
             [studentId]: {
                 ...prev[studentId],
-                [field]: value
+                [componentName]: value // Store as string to allow typing, parse on save
             }
         }));
     };
 
     const saveResult = async (studentId) => {
-        const data = scores[studentId];
-        if (!data) return;
+        const studentScores = scores[studentId];
+        if (!studentScores) return;
 
         try {
             await api.post('/results/enter', {
                 studentId,
-                subjectId: entryFilter.subjectId,
-                sessionId: entryFilter.sessionId,
-                termId: entryFilter.termId,
-                ca: data.ca || 0,
-                exam: data.exam || 0
+                subjectId: filter.subjectId,
+                sessionId: filter.sessionId,
+                termId: filter.termId,
+                scores: studentScores // JSON object: { "CA": 20, "Exam": 50 }
             });
-            alert('Saved!');
-        } catch (e) { alert('Error: ' + e.response?.data?.error); }
+            setStatusMap(prev => ({ ...prev, [studentId]: 'Saved' }));
+        } catch (e) { alert(e.response?.data?.error || "Save Failed"); }
     };
 
-    // --- REPORT LOGIC ---
-    const generateReport = async () => {
-        if (!reportFilter.studentId) return;
-        setLoading(true);
-        try {
-            const res = await api.get(`/results/report?studentId=${reportFilter.studentId}&sessionId=${reportFilter.sessionId}&termId=${reportFilter.termId}`);
-            setReportCard(res.data);
-        } catch (e) { console.error(e); }
-        setLoading(false);
-    };
-
-    // Flatten classes
-    const allClasses = structure.flatMap(s => s.ClassLevels);
-    // Flatten terms
-    const allTerms = sessions.flatMap(s => s.Terms);
+    // --- RENDER ---
+    const flatClasses = structure.flatMap(s => s.ClassLevels);
 
     return (
         <div>
-            <h2>📊 Exam Results & Reports</h2>
-
-            <div style={{ marginBottom: '20px', display: 'flex', gap: '10px' }}>
-                <button onClick={() => setView('entry')} style={{ padding: '10px', backgroundColor: view==='entry' ? '#007BFF' : '#ddd', color: view==='entry'?'white':'black', border: 'none', borderRadius: '4px' }}>📝 Score Entry</button>
-                <button onClick={() => setView('report')} style={{ padding: '10px', backgroundColor: view==='report' ? '#007BFF' : '#ddd', color: view==='report'?'white':'black', border: 'none', borderRadius: '4px' }}>📜 Report Cards</button>
+            <h2>📊 Result Entry</h2>
+            
+            {/* FILTERS */}
+            <div style={{ backgroundColor: 'white', padding: '15px', borderRadius: '8px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+                <select onChange={handleSessionChange}>
+                    <option value="">Session</option>
+                    {sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <select onChange={e => setFilter({...filter, termId: e.target.value})}>
+                    <option value="">Term</option>
+                    {terms.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+                <select onChange={e => setFilter({...filter, classId: e.target.value})}>
+                    <option value="">Class</option>
+                    {flatClasses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                </select>
+                <select onChange={e => setFilter({...filter, subjectId: e.target.value})}>
+                    <option value="">Subject</option>
+                    {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+                <button onClick={loadSheet} style={{ backgroundColor: '#007BFF', color: 'white', border: 'none', padding: '8px 15px' }}>
+                    Load Sheet
+                </button>
             </div>
 
-            {/* VIEW 1: ENTRY */}
-            {view === 'entry' && (
-                <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '8px' }}>
-                    <h4>Step 1: Select Context</h4>
-                    <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginBottom: '20px' }}>
-                        <select onChange={e => setEntryFilter({...entryFilter, sessionId: e.target.value})}><option>Select Session</option>{sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
-                        <select onChange={e => setEntryFilter({...entryFilter, termId: e.target.value})}><option>Select Term</option>{allTerms.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-                        <select onChange={e => setEntryFilter({...entryFilter, classId: e.target.value})}><option>Select Class</option>{allClasses.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
-                        <select onChange={e => setEntryFilter({...entryFilter, subjectId: e.target.value})}><option>Select Subject</option>{subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
-                        <button onClick={loadEntrySheet} style={{ backgroundColor: '#28a745', color: 'white', border: 'none', padding: '8px 15px' }}>Load Sheet</button>
-                    </div>
+            {/* DYNAMIC TABLE */}
+            {loading && <p>Loading...</p>}
+            
+            {!loading && config && students.length > 0 && (
+                <div style={{ marginTop: '20px', backgroundColor: 'white', padding: '20px', borderRadius: '8px', overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                        <thead>
+                            <tr style={{ backgroundColor: '#f8f9fa', textAlign: 'left' }}>
+                                <th style={{ padding: '10px' }}>Student</th>
+                                {/* Dynamic Headers */}
+                                {config.components.map((c, idx) => (
+                                    <th key={idx} style={{ padding: '10px' }}>{c.name} ({c.max})</th>
+                                ))}
+                                <th style={{ padding: '10px' }}>Total ({config.total_max_score})</th>
+                                <th style={{ padding: '10px' }}>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {students.map(stu => {
+                                const stuScores = scores[stu.id] || {};
+                                // Calculate total for preview
+                                const currentTotal = config.components.reduce((sum, c) => sum + (parseFloat(stuScores[c.name]) || 0), 0);
+                                const isOvershoot = currentTotal > config.total_max_score;
 
-                    {studentList.length > 0 && (
-                        <table>
-                            <thead>
-                                <tr style={{ textAlign: 'left', backgroundColor: '#f9f9f9' }}>
-                                    <th>Student</th>
-                                    <th>CA (30/40)</th>
-                                    <th>Exam (60/70)</th>
-                                    <th>Action</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {studentList.map(stu => (
+                                return (
                                     <tr key={stu.id} style={{ borderBottom: '1px solid #eee' }}>
                                         <td style={{ padding: '10px' }}>{stu.last_name}, {stu.first_name}</td>
-                                        <td>
-                                            <input 
-                                                type="number" style={{ width: '60px', padding: '5px' }} 
-                                                onChange={e => handleScoreChange(stu.id, 'ca', e.target.value)}
-                                            />
+                                        
+                                        {/* Dynamic Inputs */}
+                                        {config.components.map((c, idx) => (
+                                            <td key={idx}>
+                                                <input 
+                                                    type="number" 
+                                                    style={{ width: '60px', padding: '5px' }}
+                                                    value={stuScores[c.name] || ''}
+                                                    onChange={e => handleScoreInput(stu.id, c.name, e.target.value)}
+                                                />
+                                            </td>
+                                        ))}
+                                        
+                                        <td style={{ padding: '10px', fontWeight: 'bold', color: isOvershoot ? 'red' : 'black' }}>
+                                            {currentTotal}
                                         </td>
                                         <td>
-                                            <input 
-                                                type="number" style={{ width: '60px', padding: '5px' }} 
-                                                onChange={e => handleScoreChange(stu.id, 'exam', e.target.value)}
-                                            />
-                                        </td>
-                                        <td>
-                                            <button onClick={() => saveResult(stu.id)} style={{ backgroundColor: '#007BFF', color: 'white', border: 'none', padding: '5px 10px', borderRadius: '4px' }}>Save</button>
+                                            <button onClick={() => saveResult(stu.id)} style={{ backgroundColor: '#28a745', color: 'white', border: 'none', padding: '5px 10px', borderRadius: '4px' }}>
+                                                {statusMap[stu.id] || 'Save'}
+                                            </button>
                                         </td>
                                     </tr>
-                                ))}
-                            </tbody>
-                        </table>
-                    )}
-                </div>
-            )}
-
-            {/* VIEW 2: REPORT */}
-            {view === 'report' && (
-                <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '8px' }}>
-                    <h4>Generate Report Card</h4>
-                    <div style={{ display: 'flex', gap: '10px', marginBottom: '20px' }}>
-                        <select onChange={e => setReportFilter({...reportFilter, studentId: e.target.value})}>
-                            <option>Select Student</option>
-                            {allStudents.map(s => <option key={s.id} value={s.id}>{s.last_name}, {s.first_name}</option>)}
-                        </select>
-                        <select onChange={e => setReportFilter({...reportFilter, sessionId: e.target.value})}><option>Select Session</option>{sessions.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
-                        <select onChange={e => setReportFilter({...reportFilter, termId: e.target.value})}><option>Select Term</option>{allTerms.map(t => <option key={t.id} value={t.id}>{t.name}</option>)}</select>
-                        <button onClick={generateReport} style={{ backgroundColor: '#17a2b8', color: 'white', border: 'none', padding: '8px 15px' }}>View Report</button>
-                    </div>
-
-                    {reportCard.length > 0 && (
-                        <div style={{ border: '2px solid black', padding: '20px', marginTop: '20px' }}>
-                            <h3 style={{ textAlign: 'center' }}>Student Performance Report</h3>
-                            <table style={{ width: '100%', borderCollapse: 'collapse', marginTop: '10px' }}>
-                                <thead>
-                                    <tr style={{ borderBottom: '2px solid black', textAlign: 'left' }}>
-                                        <th style={{ padding: '8px' }}>Subject</th>
-                                        <th style={{ padding: '8px' }}>CA</th>
-                                        <th style={{ padding: '8px' }}>Exam</th>
-                                        <th style={{ padding: '8px' }}>Total</th>
-                                        <th style={{ padding: '8px' }}>Grade</th>
-                                        <th style={{ padding: '8px' }}>Remark</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    {reportCard.map(r => (
-                                        <tr key={r.id} style={{ borderBottom: '1px solid #ccc' }}>
-                                            <td style={{ padding: '8px' }}>{r.Subject?.name}</td>
-                                            <td style={{ padding: '8px' }}>{r.ca_score}</td>
-                                            <td style={{ padding: '8px' }}>{r.exam_score}</td>
-                                            <td style={{ padding: '8px', fontWeight: 'bold' }}>{r.total_score}</td>
-                                            <td style={{ padding: '8px', fontWeight: 'bold', color: r.grade === 'F' ? 'red' : 'black' }}>{r.grade}</td>
-                                            <td style={{ padding: '8px' }}>{r.remark}</td>
-                                        </tr>
-                                    ))}
-                                </tbody>
-                            </table>
-                        </div>
-                    )}
+                                );
+                            })}
+                        </tbody>
+                    </table>
                 </div>
             )}
         </div>

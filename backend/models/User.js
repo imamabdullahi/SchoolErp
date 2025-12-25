@@ -1,32 +1,64 @@
 // backend/models/User.js
 // FULL FILE CONTENT
-
 const { DataTypes } = require('sequelize');
 const sequelize = require('../config/database');
+const Tenant = require('./Tenant'); 
+const Role = require('./Role'); 
 
 const User = sequelize.define('User', {
-    tenant_id: { 
-        type: DataTypes.STRING, 
-        allowNull: false 
+    id: {
+        type: DataTypes.INTEGER,
+        autoIncrement: true,
+        primaryKey: true,
     },
-    username: { 
-        type: DataTypes.STRING, 
-        allowNull: false 
+    tenant_id: {
+        type: DataTypes.STRING,
+        allowNull: false,
     },
-    password: { 
-        type: DataTypes.STRING, 
-        allowNull: false 
+    username: {
+        type: DataTypes.STRING,
+        allowNull: false,
+        unique: false, // Unique per tenant handled by logic or composite index
     },
-    role_id: { 
-        type: DataTypes.INTEGER, 
-        allowNull: true // Can be null for Super Admin or initial setup
+    email: {
+        type: DataTypes.STRING,
+        allowNull: true,
     },
-    // Optional: Link to a specific Staff profile or Student profile later
-    staff_id: { type: DataTypes.INTEGER, allowNull: true },
-    student_id: { type: DataTypes.INTEGER, allowNull: true }
+    password: {
+        type: DataTypes.STRING,
+        allowNull: false,
+    },
+    roleId: { // Link to Dynamic RBAC Role
+        type: DataTypes.INTEGER,
+        allowNull: true, 
+    },
+    
+    // SECURITY & STATUS (Governance Hardening)
+    status: {
+        type: DataTypes.ENUM('active', 'suspended', 'inactive'),
+        defaultValue: 'active',
+        allowNull: false
+    },
+    last_login: {
+        type: DataTypes.DATE,
+        allowNull: true
+    },
+    password_changed_at: {
+        type: DataTypes.DATE,
+        allowNull: true
+    }
 }, {
-    timestamps: true,
-    paranoid: true // Soft delete
+    paranoid: true, // Soft Delete
+    indexes: [
+        {
+            unique: true,
+            fields: ['tenant_id', 'username']
+        }
+    ]
 });
+
+// Relationships
+User.belongsTo(Tenant, { foreignKey: 'tenant_id' });
+User.belongsTo(Role, { foreignKey: 'roleId' });
 
 module.exports = User;

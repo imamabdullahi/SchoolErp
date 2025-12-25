@@ -1,13 +1,12 @@
 // backend/models/Result.js
 // FULL FILE CONTENT
-
 const { DataTypes } = require('sequelize');
 const sequelize = require('../config/database');
 const Student = require('./Student');
 const { Subject } = require('./Curriculum');
 const { Session, Term } = require('./Academic');
 
-// 1. The Result Record (One row per student per subject per term)
+// 1. The Result Record
 const Result = sequelize.define('Result', {
     tenant_id: { type: DataTypes.STRING, allowNull: false },
     
@@ -17,24 +16,33 @@ const Result = sequelize.define('Result', {
     session_id: { type: DataTypes.INTEGER, allowNull: false },
     term_id: { type: DataTypes.INTEGER, allowNull: false },
 
-    // Scores
-    ca_score: { type: DataTypes.FLOAT, defaultValue: 0 },   // Continuous Assessment (e.g., 30 or 40)
-    exam_score: { type: DataTypes.FLOAT, defaultValue: 0 }, // Exam (e.g., 70 or 60)
+    // DYNAMIC SCORES (The new standard)
+    // Example: { "CA1": 15, "CA2": 18, "Exam": 55 }
+    score_breakdown: { type: DataTypes.JSONB, defaultValue: {} },
+
+    // Calculated Total (Still useful for sorting/ranking)
     total_score: { type: DataTypes.FLOAT, defaultValue: 0 },
     
-    // Grading
-    grade: { type: DataTypes.STRING, allowNull: true },     // A, B, C...
-    remark: { type: DataTypes.STRING, allowNull: true },    // Excellent, Good...
-    
-    // Ranking (Calculated later)
-    position: { type: DataTypes.INTEGER, allowNull: true }, 
+    // Legacy Support (Optional - keep if you want backward compatibility for existing data)
+    ca_score: { type: DataTypes.FLOAT, defaultValue: 0 }, 
+    exam_score: { type: DataTypes.FLOAT, defaultValue: 0 },
 
-    // Metadata
-    status: { type: DataTypes.ENUM('draft', 'locked', 'published'), defaultValue: 'draft' }
+    // Grading
+    grade: { type: DataTypes.STRING, allowNull: true },     
+    remark: { type: DataTypes.STRING, allowNull: true },    
     
+    // Ranking
+    position: { type: DataTypes.INTEGER, allowNull: true }, 
+    
+    // Workflow Status
+    status: { type: DataTypes.ENUM('draft', 'pending_approval', 'approved', 'published'), defaultValue: 'draft' },
+    
+    submitted_at: { type: DataTypes.DATE, allowNull: true }, // When teacher clicked "Submit"
+    approved_at: { type: DataTypes.DATE, allowNull: true }   // When HOS/Principal approved
+
 }, { paranoid: true });
 
-// 2. Correction Requests (Audit trail for changing locked results)
+// 2. Correction Requests
 const CorrectionRequest = sequelize.define('CorrectionRequest', {
     tenant_id: { type: DataTypes.STRING, allowNull: false },
     result_id: { type: DataTypes.INTEGER, allowNull: false },
@@ -48,7 +56,6 @@ Result.belongsTo(Student, { foreignKey: 'student_id' });
 Result.belongsTo(Subject, { foreignKey: 'subject_id' });
 Result.belongsTo(Session, { foreignKey: 'session_id' });
 Result.belongsTo(Term, { foreignKey: 'term_id' });
-
 CorrectionRequest.belongsTo(Result, { foreignKey: 'result_id' });
 
 module.exports = { Result, CorrectionRequest };

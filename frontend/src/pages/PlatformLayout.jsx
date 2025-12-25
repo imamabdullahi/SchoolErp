@@ -1,75 +1,118 @@
 // frontend/src/pages/PlatformLayout.jsx
 // FULL FILE CONTENT
 
-import React, { useEffect } from 'react';
-import { useNavigate, Outlet, Link } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Outlet, Link, useNavigate, useLocation } from 'react-router-dom';
 
 const PlatformLayout = () => {
     const navigate = useNavigate();
+    const location = useLocation();
+    const [user, setUser] = useState(null);
 
+    // 1. Verify Access on Load
     useEffect(() => {
-        const token = localStorage.getItem('platformToken');
+        const token = localStorage.getItem('token');
+        const userData = localStorage.getItem('user');
+
         if (!token) {
+            console.log("No token found. Redirecting to Login.");
             navigate('/platform/login');
+            return;
+        }
+
+        if (userData) {
+            setUser(JSON.parse(userData));
         }
     }, [navigate]);
 
     const handleLogout = () => {
-        localStorage.removeItem('platformToken');
-        navigate('/platform/login');
+        localStorage.clear();
+        window.location.href = '/platform/login';
     };
 
+    // Helper for active link styling
+    const isActive = (path) => location.pathname.includes(path);
+    const linkStyle = (path) => ({
+        color: isActive(path) ? '#ffc107' : 'white', // Gold if active, White if not
+        textDecoration: 'none',
+        display: 'block',
+        padding: '10px 15px',
+        backgroundColor: isActive(path) ? 'rgba(255, 255, 255, 0.1)' : 'transparent',
+        borderRadius: '5px',
+        marginBottom: '5px'
+    });
+
     return (
-        <div style={{ display: 'flex', height: '100vh', fontFamily: 'Arial, sans-serif', backgroundColor: '#f0f2f5' }}>
+        <div style={{ display: 'flex', height: '100vh', backgroundColor: '#f4f6f8' }}>
             
-            {/* SUPER ADMIN SIDEBAR (Dark Mode) */}
-            <div style={{ width: '260px', backgroundColor: '#1a1a1a', color: 'white', display: 'flex', flexDirection: 'column' }}>
+            {/* --- SIDEBAR --- */}
+            <aside style={{ 
+                width: '260px', 
+                backgroundColor: '#1a1a1a', 
+                color: 'white', 
+                display: 'flex', 
+                flexDirection: 'column' 
+            }}>
                 <div style={{ padding: '20px', borderBottom: '1px solid #333' }}>
-                    <h3 style={{ margin: 0, color: '#ffc107' }}>🚀 OVERLORD</h3>
-                    <small style={{ color: '#777' }}>SaaS Control Center</small>
+                    <h3 style={{ color: '#ffc107', margin: 0 }}>👑 Platform Admin</h3>
+                    <small style={{ color: '#888' }}>System Owner Console</small>
                 </div>
 
                 <nav style={{ flex: 1, padding: '20px' }}>
-                    <ul style={{ listStyle: 'none', padding: 0 }}>
-                        <li style={{ marginBottom: '20px' }}>
-                            <Link to="/platform/dashboard" style={{ color: 'white', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                📊 <span>Overview</span>
-                            </Link>
-                        </li>
-                        <li style={{ marginBottom: '20px' }}>
-                            <Link to="/platform/tenants" style={{ color: 'white', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                🏫 <span>Tenants (Schools)</span>
-                            </Link>
-                        </li>
-                        <li style={{ marginBottom: '20px' }}>
-                            <Link to="/platform/settings" style={{ color: '#aaa', textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                ⚙️ <span>System Settings</span>
-                            </Link>
-                        </li>
-                    </ul>
+                    <small style={{ textTransform: 'uppercase', color: '#666', fontSize: '11px', fontWeight: 'bold' }}>
+                        Management
+                    </small>
+                    <div style={{ marginTop: '10px' }}>
+                        <Link to="/platform/dashboard" style={linkStyle('dashboard')}>
+                            📊 Dashboard
+                        </Link>
+                        <Link to="/platform/tenants" style={linkStyle('tenants')}>
+                            🏫 Tenants (Schools)
+                        </Link>
+                        <Link to="/platform/settings" style={linkStyle('settings')}>
+                            ⚙️ Global Settings
+                        </Link>
+                    </div>
                 </nav>
 
                 <div style={{ padding: '20px', borderTop: '1px solid #333' }}>
-                    <button onClick={handleLogout} style={{ 
-                        width: '100%', padding: '10px', backgroundColor: '#333', color: '#ff4444', 
-                        border: 'none', cursor: 'pointer', borderRadius: '4px' 
-                    }}>
-                        Secure Logout
+                    <div style={{ marginBottom: '10px', fontSize: '13px' }}>
+                        Logged in as: <br />
+                        <strong style={{ color: '#fff' }}>{user?.email || 'Owner'}</strong>
+                    </div>
+                    <button 
+                        onClick={handleLogout}
+                        style={{ 
+                            width: '100%', padding: '8px', 
+                            backgroundColor: '#e74c3c', color: 'white', 
+                            border: 'none', borderRadius: '4px', cursor: 'pointer' 
+                        }}
+                    >
+                        Logout
                     </button>
                 </div>
-            </div>
+            </aside>
 
-            {/* MAIN CONTENT */}
-            <div style={{ flex: 1, overflowY: 'auto' }}>
-                <header style={{ backgroundColor: 'white', padding: '15px 30px', boxShadow: '0 2px 5px rgba(0,0,0,0.05)', display: 'flex', justifyContent: 'space-between' }}>
-                    <h4 style={{ margin: 0 }}>Platform Administration</h4>
-                    <span style={{ fontSize: '12px', backgroundColor: '#ffc107', padding: '2px 8px', borderRadius: '10px', fontWeight: 'bold' }}>SUPER ADMIN MODE</span>
+            {/* --- MAIN CONTENT AREA --- */}
+            <main style={{ flex: 1, overflowY: 'auto' }}>
+                <header style={{ 
+                    backgroundColor: 'white', 
+                    padding: '15px 30px', 
+                    borderBottom: '1px solid #e0e0e0',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center'
+                }}>
+                    <h2 style={{ margin: 0, fontSize: '18px', color: '#333' }}>
+                        {location.pathname.includes('tenants') ? 'Tenant Management' : 'Overview'}
+                    </h2>
                 </header>
 
                 <div style={{ padding: '30px' }}>
+                    {/* THIS IS WHERE THE CHILD PAGES RENDER */}
                     <Outlet />
                 </div>
-            </div>
+            </main>
         </div>
     );
 };

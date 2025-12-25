@@ -1,18 +1,17 @@
 // frontend/src/pages/SuperAdmin.jsx
 // FULL FILE CONTENT
-
 import React, { useEffect, useState } from 'react';
-import platformApi from '../services/platformApi'; // Use the dedicated Platform Service
+import api from '../services/api';
+import { useNavigate } from 'react-router-dom';
 
 const SuperAdmin = () => {
     const [tenants, setTenants] = useState([]);
     const [loading, setLoading] = useState(true);
+    const navigate = useNavigate();
     
-    // Form State
-    const [newTenant, setNewTenant] = useState({ id: '', name: '', email: '', plan: 'basic', expiry: '' });
-    
-    // Success Modal State
-    const [createdCreds, setCreatedCreds] = useState(null);
+    // New Tenant Form State
+    const [showForm, setShowForm] = useState(false);
+    const [newTenant, setNewTenant] = useState({ id: '', name: '', address: '' });
 
     useEffect(() => {
         fetchTenants();
@@ -20,185 +19,194 @@ const SuperAdmin = () => {
 
     const fetchTenants = async () => {
         try {
-            const res = await platformApi.get('/tenants');
+            const res = await api.get('/platform/tenants');
             setTenants(res.data);
-            setLoading(false);
         } catch (error) {
             console.error(error);
-            setLoading(false);
-            if (error.response?.status === 403) {
-                alert('Session Expired. Please Login Again.');
-                window.location.href = '/platform/login';
-            }
         }
+        setLoading(false);
     };
 
-    const toggleStatus = async (tenantId, currentStatus) => {
-        const newStatus = currentStatus === 'active' ? 'suspended' : 'active';
-        if (!window.confirm(`Are you sure you want to set ${tenantId} to ${newStatus}?`)) return;
-
-        try {
-            await platformApi.post('/status', {
-                tenantId,
-                status: newStatus
-            });
-            fetchTenants(); 
-        } catch (error) {
-            alert('Failed to update status');
-        }
-    };
-
-    const handleCreate = async (e) => {
+    const handleCreateTenant = async (e) => {
         e.preventDefault();
         try {
-            const res = await platformApi.post('/register-tenant', newTenant);
-            
-            // Show Credentials to Super Admin
-            setCreatedCreds(res.data.initialCredentials);
-            
-            setNewTenant({ id: '', name: '', email: '', plan: 'basic', expiry: '' });
+            const res = await api.post('/platform/register-tenant', newTenant);
+            alert(`Success! \nUsername: ${res.data.credentials.username}\nPassword: ${res.data.credentials.password}`);
+            setNewTenant({ id: '', name: '', address: '' });
+            setShowForm(false);
             fetchTenants();
         } catch (error) {
-            alert('Error creating tenant: ' + (error.response?.data?.error || error.message));
+            alert('Error: ' + (error.response?.data?.error || error.message));
         }
     };
 
+    // --- FIX IS HERE ---
     const handleImpersonate = async (tenantId) => {
-        if (!window.confirm(`⚠️ SECURITY WARNING ⚠️\n\nYou are about to login as the Admin of ${tenantId}.\nThis action will be logged.\n\nProceed?`)) return;
-
         try {
-            const res = await platformApi.post('/impersonate', { tenantId });
+            const res = await api.post('/platform/impersonate', { tenantId });
             
-            // 1. Save the School Token (Normal 'token' key)
+            // 1. Save the Token
             localStorage.setItem('token', res.data.token);
-            localStorage.setItem('tenantId', res.data.tenantId);
-            localStorage.setItem('permissions', JSON.stringify(res.data.permissions));
+            localStorage.setItem('tenantId', tenantId);
+            
+            // 2. CRITICAL FIX: Manually create the "Master User" object
+            // This ensures the dashboard (Protect.jsx) sees you as a valid Admin
+            const masterUser = {
+                id: 'impersonator',
+                username: 'System Owner',
+                role: 'Super Admin', // This matches the check in Protect.jsx
+                permissions: [] // Super Admin bypasses permission checks anyway
+            };
 
-            // 2. Open School Dashboard in New Tab
-            window.open('/dashboard', '_blank');
+            localStorage.setItem('user', JSON.stringify(masterUser));
+            localStorage.setItem('permissions', JSON.stringify([]));
 
+            // 3. Force Redirect to load the new permissions
+            window.location.href = '/dashboard'; 
         } catch (error) {
             alert('Impersonation Failed: ' + (error.response?.data?.error || error.message));
         }
     };
 
-    return (
-        <div>
-            {/* --- CREDENTIAL MODAL (After Creation) --- */}
-            {createdCreds && (
-                <div style={{ 
-                    position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, 
-                    backgroundColor: 'rgba(0,0,0,0.8)', display: 'flex', justifyContent: 'center', alignItems: 'center', zIndex: 1000 
-                }}>
-                    <div style={{ backgroundColor: 'white', padding: '30px', borderRadius: '8px', maxWidth: '500px', width: '100%' }}>
-                        <h3 style={{ color: 'green', marginTop: 0 }}>✅ School Created Successfully</h3>
-                        <p>Please copy these details and send them to the client securely.</p>
-                        
-                        <div style={{ backgroundColor: '#f8f9fa', padding: '15px', border: '1px solid #ddd', fontFamily: 'monospace' }}>
-                            <p><strong>School ID:</strong> {createdCreds.schoolId}</p>
-                            <p><strong>Login URL:</strong> {createdCreds.loginUrl}</p>
-                            <p><strong>Username:</strong> {createdCreds.username}</p>
-                            <p><strong>Password:</strong> {createdCreds.password}</p>
-                        </div>
+    const handleToggleStatus = async (tenantId, currentStatus) => {
+        const newStatus = currentStatus === 'active' ? 'suspended' : 'active';
+        if (!window.confirm(`Are you sure you want to set this school to ${newStatus}?`)) return;
+        
+        try {
+            await api.post('/platform/status', { tenantId, status: newStatus });
+            fetchTenants();
+        } catch (error) {
+            alert('Action Failed');
+        }
+    };
 
-                        <button 
-                            onClick={() => setCreatedCreds(null)}
-                            style={{ marginTop: '20px', width: '100%', padding: '10px', backgroundColor: '#007BFF', color: 'white', border: 'none', cursor: 'pointer' }}
-                        >
-                            Close & Continue
+    const handleFixPermissions = async (tenantId) => {
+        if (!window.confirm('This will reset and repair the Admin permissions for this school. Continue?')) return;
+        
+        try {
+            await api.post('/platform/repair-permissions', { tenantId });
+            alert('Permissions Repaired Successfully! You can now login as Admin.');
+        } catch (error) {
+            alert('Repair Failed: ' + (error.response?.data?.error || error.message));
+        }
+    };
+
+    return (
+        <div style={{ padding: '20px', fontFamily: 'Arial, sans-serif' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+                <h2>🌍 Platform Administration</h2>
+                <button 
+                    onClick={() => setShowForm(!showForm)}
+                    style={{ padding: '10px 20px', backgroundColor: '#007BFF', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer' }}
+                >
+                    {showForm ? 'Cancel' : '+ Register New School'}
+                </button>
+            </div>
+
+            {/* REGISTRATION FORM */}
+            {showForm && (
+                <div style={{ backgroundColor: 'white', padding: '20px', borderRadius: '8px', marginBottom: '20px', boxShadow: '0 2px 5px rgba(0,0,0,0.1)' }}>
+                    <h4>Register New Tenant</h4>
+                    <form onSubmit={handleCreateTenant} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: '15px', alignItems: 'end' }}>
+                        <div>
+                            <label style={{ fontSize: '12px', fontWeight: 'bold' }}>School ID (Unique)</label>
+                            <input 
+                                required 
+                                placeholder="e.g. school_a"
+                                value={newTenant.id} 
+                                onChange={e => setNewTenant({...newTenant, id: e.target.value})}
+                                style={{ width: '100%', padding: '10px', border: '1px solid #ddd', borderRadius: '4px' }}
+                            />
+                        </div>
+                        <div>
+                            <label style={{ fontSize: '12px', fontWeight: 'bold' }}>School Name</label>
+                            <input 
+                                required 
+                                placeholder="e.g. Victory College"
+                                value={newTenant.name} 
+                                onChange={e => setNewTenant({...newTenant, name: e.target.value})}
+                                style={{ width: '100%', padding: '10px', border: '1px solid #ddd', borderRadius: '4px' }}
+                            />
+                        </div>
+                        <div>
+                            <label style={{ fontSize: '12px', fontWeight: 'bold' }}>Address</label>
+                            <input 
+                                placeholder="City, State"
+                                value={newTenant.address} 
+                                onChange={e => setNewTenant({...newTenant, address: e.target.value})}
+                                style={{ width: '100%', padding: '10px', border: '1px solid #ddd', borderRadius: '4px' }}
+                            />
+                        </div>
+                        <button type="submit" style={{ padding: '10px 20px', backgroundColor: '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', height: '40px' }}>
+                            Create School
                         </button>
-                    </div>
+                    </form>
                 </div>
             )}
 
-            {/* --- CREATE FORM --- */}
-            <div style={{ backgroundColor: 'white', padding: '20px', marginBottom: '30px', borderRadius: '5px', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }}>
-                <h4 style={{ marginTop: 0 }}>Register New School</h4>
-                <form onSubmit={handleCreate} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '15px' }}>
-                    <input 
-                        placeholder="School ID (e.g. school_C)" required 
-                        value={newTenant.id} onChange={e => setNewTenant({...newTenant, id: e.target.value})}
-                        style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
-                    />
-                    <input 
-                        placeholder="School Name" required 
-                        value={newTenant.name} onChange={e => setNewTenant({...newTenant, name: e.target.value})}
-                        style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
-                    />
-                    <input 
-                        placeholder="Admin Email" type="email" required 
-                        value={newTenant.email} onChange={e => setNewTenant({...newTenant, email: e.target.value})}
-                        style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
-                    />
-                    <input 
-                        placeholder="Expiry Date (Optional)" type="date" 
-                        value={newTenant.expiry} onChange={e => setNewTenant({...newTenant, expiry: e.target.value})}
-                        style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
-                    />
-                    <select 
-                        value={newTenant.plan} onChange={e => setNewTenant({...newTenant, plan: e.target.value})}
-                        style={{ padding: '8px', border: '1px solid #ddd', borderRadius: '4px' }}
-                    >
-                        <option value="basic">Basic Plan</option>
-                        <option value="premium">Premium Plan</option>
-                    </select>
-                    <button type="submit" style={{ backgroundColor: '#28a745', color: 'white', border: 'none', padding: '10px', borderRadius: '4px', cursor: 'pointer' }}>
-                        + Register School
-                    </button>
-                </form>
-            </div>
-
-            {/* --- TENANT LIST --- */}
-            {loading ? <p>Loading Schools...</p> : (
-                <div style={{ overflowX: 'auto' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', backgroundColor: 'white', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }}>
+            {/* TENANT LIST */}
+            {loading ? <p>Loading tenants...</p> : (
+                <div style={{ backgroundColor: 'white', borderRadius: '8px', overflow: 'hidden', boxShadow: '0 1px 3px rgba(0,0,0,0.1)' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                         <thead>
-                            <tr style={{ backgroundColor: '#343a40', color: 'white', textAlign: 'left' }}>
-                                <th style={{ padding: '12px' }}>ID</th>
-                                <th style={{ padding: '12px' }}>Name</th>
-                                <th style={{ padding: '12px' }}>Plan</th>
-                                <th style={{ padding: '12px' }}>Status</th>
-                                <th style={{ padding: '12px' }}>Actions</th>
+                            <tr style={{ backgroundColor: '#f8f9fa', textAlign: 'left', borderBottom: '2px solid #eee' }}>
+                                <th style={{ padding: '15px' }}>ID</th>
+                                <th style={{ padding: '15px' }}>School Name</th>
+                                <th style={{ padding: '15px' }}>Status</th>
+                                <th style={{ padding: '15px' }}>Actions</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {tenants.map(t => (
-                                <tr key={t.id} style={{ borderBottom: '1px solid #eee' }}>
-                                    <td style={{ padding: '12px' }}><strong>{t.id}</strong></td>
-                                    <td style={{ padding: '12px' }}>{t.name}</td>
-                                    <td style={{ padding: '12px' }}>{t.subscription_plan}</td>
-                                    <td style={{ padding: '12px' }}>
+                            {tenants.map(tenant => (
+                                <tr key={tenant.id} style={{ borderBottom: '1px solid #eee' }}>
+                                    <td style={{ padding: '15px', fontWeight: 'bold', color: '#555' }}>
+                                        {tenant.id}
+                                    </td>
+                                    <td style={{ padding: '15px', fontWeight: 'bold', color: '#2c3e50' }}>
+                                        {tenant.name}
+                                        <div style={{ fontSize: '12px', color: '#888', fontWeight: 'normal' }}>{tenant.address || 'No Address'}</div>
+                                    </td>
+                                    <td style={{ padding: '15px' }}>
                                         <span style={{ 
-                                            padding: '4px 8px', borderRadius: '12px', fontSize: '12px', fontWeight: 'bold',
-                                            backgroundColor: t.status === 'active' ? '#d4edda' : '#f8d7da',
-                                            color: t.status === 'active' ? 'green' : 'red'
+                                            color: tenant.status === 'active' ? 'green' : 'red',
+                                            fontWeight: 'bold',
+                                            backgroundColor: tenant.status === 'active' ? '#e6fffa' : '#fff5f5',
+                                            padding: '4px 8px', borderRadius: '4px', fontSize: '12px'
                                         }}>
-                                            {t.status.toUpperCase()}
+                                            {tenant.status.toUpperCase()}
                                         </span>
                                     </td>
-                                    <td style={{ padding: '12px', display: 'flex', gap: '10px' }}>
+                                    <td style={{ padding: '15px' }}>
                                         <button 
-                                            onClick={() => toggleStatus(t.id, t.status)}
-                                            style={{ 
-                                                backgroundColor: t.status === 'active' ? '#dc3545' : '#28a745', 
-                                                color: 'white', border: 'none', padding: '6px 12px', cursor: 'pointer', borderRadius: '4px', fontSize: '12px' 
-                                            }}
+                                            onClick={() => handleImpersonate(tenant.id)} 
+                                            style={{ marginRight: '5px', padding: '5px 10px', backgroundColor: '#6c757d', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}
                                         >
-                                            {t.status === 'active' ? 'SUSPEND' : 'ACTIVATE'}
+                                            Login
                                         </button>
-
                                         <button 
-                                            onClick={() => handleImpersonate(t.id)}
-                                            style={{ 
-                                                backgroundColor: '#ffc107', 
-                                                color: '#1a1a1a', border: 'none', padding: '6px 12px', cursor: 'pointer', borderRadius: '4px', fontSize: '12px', fontWeight: 'bold' 
-                                            }}
+                                            onClick={() => handleToggleStatus(tenant.id, tenant.status)} 
+                                            style={{ marginRight: '5px', padding: '5px 10px', backgroundColor: tenant.status === 'active' ? '#dc3545' : '#28a745', color: 'white', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}
                                         >
-                                            🔑 LOGIN AS
+                                            {tenant.status === 'active' ? 'Suspend' : 'Activate'}
+                                        </button>
+                                        
+                                        <button 
+                                            onClick={() => handleFixPermissions(tenant.id)} 
+                                            style={{ padding: '5px 10px', backgroundColor: '#ffc107', color: 'black', border: 'none', borderRadius: '4px', cursor: 'pointer', fontSize: '12px' }}
+                                            title="Repair blank dashboard issues"
+                                        >
+                                            Fix Perms
                                         </button>
                                     </td>
                                 </tr>
                             ))}
+                            {tenants.length === 0 && (
+                                <tr>
+                                    <td colSpan="4" style={{ padding: '30px', textAlign: 'center', color: '#aaa' }}>
+                                        No schools registered yet.
+                                    </td>
+                                </tr>
+                            )}
                         </tbody>
                     </table>
                 </div>

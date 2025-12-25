@@ -1,5 +1,5 @@
 // frontend/src/pages/PlatformLogin.jsx
-// FULL FILE CONTENT
+// FULL FILE CONTENT - FIXED TOKEN NAMING
 
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -10,7 +10,8 @@ const PlatformLogin = () => {
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
-    const navigate = useNavigate();
+    // We use window.location to force a refresh, ensuring the API picks up the new token immediately
+    // const navigate = useNavigate(); 
 
     const handleLogin = async (e) => {
         e.preventDefault();
@@ -18,15 +19,24 @@ const PlatformLogin = () => {
         setError('');
 
         try {
-            // Hit the Super Admin Endpoint
+            // 1. Hit the Super Admin Endpoint
             const res = await api.post('/platform/login', { email, password });
             
-            // Store a DISTINCT token for the platform
-            localStorage.setItem('platformToken', res.data.token);
+            // 2. Clear any old school data to prevent conflicts
+            localStorage.clear();
+
+            // 3. Store as 'token' (Standard key your API expects)
+            localStorage.setItem('token', res.data.token);
             
-            // Redirect to the Platform Dashboard
-            navigate('/platform/dashboard');
+            // 4. Save a basic user object to prevent layout crashes
+            localStorage.setItem('user', JSON.stringify({ role: 'System Owner', email }));
+
+            // 5. Force Redirect to the Platform Dashboard
+            // Using window.location.href guarantees the App reloads and sees the new token
+            window.location.href = '/platform/dashboard';
+
         } catch (err) {
+            console.error(err);
             setError(err.response?.data?.error || 'Login Failed');
         }
         setLoading(false);

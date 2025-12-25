@@ -1,6 +1,5 @@
 // backend/server.js
 // FULL FILE CONTENT
-
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
@@ -29,11 +28,12 @@ const identityController = require('./controllers/identityController');
 const platformController = require('./controllers/platformController');
 const roleController = require('./controllers/roleController');
 const workflowController = require('./controllers/workflowController');
+const assessmentController = require('./controllers/assessmentController');
+const affectiveController = require('./controllers/affectiveController'); // NEW
 
 // --- MULTER CONFIGURATION ---
 const uploadDir = path.join(__dirname, 'uploads');
 if (!fs.existsSync(uploadDir)) fs.mkdirSync(uploadDir);
-
 const storage = multer.diskStorage({
     destination: (req, file, cb) => cb(null, uploadDir),
     filename: (req, file, cb) => {
@@ -42,8 +42,8 @@ const storage = multer.diskStorage({
     }
 });
 const upload = multer({ storage: storage });
-// ----------------------------
 
+// ----------------------------
 const app = express();
 const PORT = process.env.PORT || 3000;
 
@@ -55,15 +55,10 @@ app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 // =======================================================
 // 1. PUBLIC ROUTES
 // =======================================================
-
-// A. Platform Login
 app.post('/api/platform/login', platformController.platformLogin);
-
-// B. School Smart Login
 app.use('/api/auth', loginLimiter);
 app.post('/api/auth/login', tenantMiddleware, authController.login); 
 
-// Public Endpoint to Lookup School Details
 app.get('/api/tenant/lookup/:id', async (req, res) => {
     try {
         const Tenant = require('./models/Tenant'); 
@@ -83,16 +78,14 @@ platformRouter.get('/tenants', platformController.getAllTenants);
 platformRouter.post('/register-tenant', platformController.registerTenant);
 platformRouter.post('/status', platformController.updateTenantStatus);
 platformRouter.post('/impersonate', platformController.impersonateTenant);
+platformRouter.post('/repair-permissions', platformController.repairTenantPermissions);
 app.use('/api/platform', platformRouter);
-
 
 // =======================================================
 // 3. TENANT LAYER (SCHOOL USERS) - REQUIRES SCHOOL ID
 // =======================================================
 app.use(tenantMiddleware); 
-
 app.use('/api/auth', authRoutes);
-
 app.use(authenticateToken); 
 
 // Tenant Profile
@@ -142,19 +135,29 @@ app.put('/api/academic/term/:id', academicController.updateTerm);
 app.delete('/api/academic/term/:id', academicController.deleteTerm);
 app.post('/api/academic/set-current', academicController.setCurrentSession);
 
-// Exams
+// ASSESSMENT & EXAMS
+app.post('/api/assessment/config', assessmentController.saveAssessmentConfig);
+app.get('/api/assessment/config/:sectionId', assessmentController.getAssessmentConfig);
+app.post('/api/assessment/grades', assessmentController.saveGradingScale);
+app.get('/api/assessment/grades/:sectionId', assessmentController.getGradingScale);
+app.post('/api/assessment/behaviour', assessmentController.saveBehaviourConfig);
+app.get('/api/assessment/behaviour/:sectionId', assessmentController.getBehaviourConfig);
+
 app.get('/api/results/report', examController.getReportCard);
 app.post('/api/results/enter', examController.enterResult);
-app.post('/api/results/lock', examController.lockResult);
-app.post('/api/results/correction-request', examController.requestCorrection);
-app.post('/api/results/approve-correction', examController.approveCorrection);
+app.post('/api/results/submit', examController.submitResult);
+app.post('/api/results/submit-batch', examController.submitResultBatch);
+app.post('/api/results/publish-batch', examController.publishResultBatch);
 
-// Finance (UPDATED)
-app.get('/api/finance/fees', financeController.getFeeHeads); // NEW
+// AFFECTIVE DOMAIN (Behaviour & Attendance) - NEW
+app.get('/api/affective/sheet', affectiveController.getClassSheet);
+app.post('/api/affective/save', affectiveController.saveBatch);
+
+// Finance
+app.get('/api/finance/fees', financeController.getFeeHeads);
 app.post('/api/finance/fees', financeController.createFeeHead);
-app.get('/api/finance/status', financeController.getStudentFinancials); // NEW
+app.get('/api/finance/status', financeController.getStudentFinancials);
 app.post('/api/finance/pay', financeController.recordPayment);
-
 app.post('/api/finance/lock-period', financeController.lockPeriod);
 app.post('/api/finance/waivers', financeController.createWaiver);
 app.post('/api/finance/assign-waiver', financeController.assignWaiver);
@@ -188,11 +191,12 @@ const startServer = async () => {
     try {
         await sequelize.sync({ alter: true });
         
+        // Ensure Assessment Models are registered
+        const Assessment = require('./models/Assessment'); 
+        
         await seedDB(); 
-
         const PlatformAdmin = require('./models/PlatformAdmin'); 
         const bcrypt = require('bcryptjs');
-
         const adminCount = await PlatformAdmin.count();
         if (adminCount === 0) {
             const hash = await bcrypt.hash('master123', 10);
@@ -201,16 +205,14 @@ const startServer = async () => {
                 email: 'owner@platform.com',
                 password: hash
             });
-            console.log('👑 Super Admin Created: owner@platform.com / master123');
+            console.log(' 👑  Super Admin Created: owner@platform.com / master123');
         }
-
-        console.log('✅ Database Synced & Platform Ready.');
+        console.log(' ✅  Database Synced & Platform Ready.');
         app.listen(PORT, () => {
-            console.log(`🚀 Server running on http://localhost:${PORT}`);
+            console.log(` 🚀  Server running on http://localhost:${PORT}`);
         });
     } catch (error) {
-        console.error('❌ Error:', error);
+        console.error(' ❌  Error:', error);
     }
 };
-
 startServer();

@@ -1,187 +1,171 @@
 // backend/controllers/platformController.js
 // FULL FILE CONTENT
-
-const Tenant = require('../models/Tenant');
-const User = require('../models/User');
-const { Role, Permission } = require('../models/RBAC');
-const PlatformAdmin = require('../models/PlatformAdmin');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
-const { PLATFORM_SECRET_KEY } = require('../middleware/platformAuthMiddleware');
-const { v4: uuidv4 } = require('uuid'); // Ensure you have: npm install uuid
+const Tenant = require('../models/Tenant');
+const PlatformAdmin = require('../models/PlatformAdmin');
+const User = require('../models/User');
+const Role = require('../models/Role');
+const Permission = require('../models/Permission');
+const RolePermission = require('../models/RolePermission');
+const sequelize = require('../config/database');
 
-// --- 1. PLATFORM AUTHENTICATION ---
-
+// 1. Platform Login (Super Admin)
 exports.platformLogin = async (req, res) => {
     try {
         const { email, password } = req.body;
         const admin = await PlatformAdmin.findOne({ where: { email } });
+        
+        if (!admin || !(await bcrypt.compare(password, admin.password))) {
+            return res.status(401).json({ error: 'Invalid Platform Credentials' });
+        }
 
-        if (!admin) return res.status(404).json({ error: 'Admin not found' });
+        const token = jwt.sign(
+            { id: admin.id, role: 'System Owner' },
+            process.env.JWT_SECRET || 'secret_key',
+            { expiresIn: '12h' }
+        );
 
-        const isMatch = await bcrypt.compare(password, admin.password);
-        if (!isMatch) return res.status(401).json({ error: 'Invalid credentials' });
-
-        // Update Audit
-        admin.last_login = new Date();
-        admin.last_ip = req.ip;
-        await admin.save();
-
-        const token = jwt.sign({ id: admin.id, type: 'SUPER_ADMIN' }, PLATFORM_SECRET_KEY, { expiresIn: '4h' });
-
-        res.json({ message: 'Welcome back, Overlord.', token });
+        res.json({ token, message: 'Welcome, System Owner.' });
     } catch (e) { res.status(500).json({ error: e.message }); }
 };
 
-// --- 2. TENANT LIFECYCLE MANAGEMENT ---
-
-// Register New School (With Auto-Generated Admin)
+// 2. Register New Tenant (School)
 exports.registerTenant = async (req, res) => {
+    const t = await sequelize.transaction();
     try {
-        const { id, name, email, plan, expiry } = req.body;
-
-        // Validation
-        const existing = await Tenant.findByPk(id);
-        if (existing) return res.status(400).json({ error: 'Tenant ID already exists' });
+        const { id, name, address } = req.body; // id = 'school_a'
 
         // A. Create Tenant
-        const newTenant = await Tenant.create({
-            id, 
-            name,
-            contact_email: email,
-            status: 'active', // Default to active
-            subscription_plan: plan || 'basic',
-            subscription_expiry: expiry 
-        });
+        const tenant = await Tenant.create({ id, name, address }, { transaction: t });
 
-        // B. Create Default Roles for this Tenant
+        // B. Create "Admin" Role for this Tenant
         const adminRole = await Role.create({
             tenant_id: id,
             name: 'Admin',
-            description: 'School Super Administrator'
-        });
+            description: 'Full Access School Administrator',
+            is_system: true
+        }, { transaction: t });
 
-        // C. Create the First Admin User
-        const generatedPassword = uuidv4().substring(0, 8); // e.g., "a1b2c3d4"
-        const hashedPassword = await bcrypt.hash(generatedPassword, 10);
+        // C. Assign ALL Permissions to Admin Role
+        const allPermissions = await Permission.findAll({ transaction: t });
+        if (allPermissions.length > 0) {
+            const permLinks = allPermissions.map(p => ({
+                role_id: adminRole.id,
+                permission_id: p.id
+            }));
+            await RolePermission.bulkCreate(permLinks, { transaction: t });
+        }
 
-        const adminUser = await User.create({
+        // D. Create Initial Admin User
+        // Generate random password if not provided (or use default 'admin123')
+        const initialPassword = 'admin' + Math.floor(Math.random() * 10000);
+        const hash = await bcrypt.hash(initialPassword, 10);
+
+        await User.create({
             tenant_id: id,
-            username: 'admin', // Standard first username
-            password: hashedPassword,
-            role_id: adminRole.id
-        });
+            username: 'admin',
+            password: hash,
+            roleId: adminRole.id,
+            status: 'active'
+        }, { transaction: t });
 
-        // D. Assign All Permissions to Admin Role (Bootstrap)
-        const allPerms = await Permission.findAll();
-        await adminRole.setPermissions(allPerms);
-
+        await t.commit();
         res.status(201).json({ 
-            message: 'School Onboarded Successfully', 
-            tenant: newTenant,
-            initialCredentials: {
-                loginUrl: 'http://localhost:5173',
-                schoolId: id,
-                username: 'admin',
-                password: generatedPassword
-            }
+            message: 'School Registered Successfully', 
+            credentials: { username: 'admin', password: initialPassword }
         });
 
-    } catch (e) { res.status(500).json({ error: e.message }); }
+    } catch (e) {
+        await t.rollback();
+        res.status(500).json({ error: e.message });
+    }
 };
 
-// Update Tenant Status (Suspend/Activate)
-exports.updateTenantStatus = async (req, res) => {
-    try {
-        const { tenantId, status } = req.body; 
-        const tenant = await Tenant.findByPk(tenantId);
-        if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
-
-        tenant.status = status;
-        await tenant.save();
-
-        res.json({ message: `Tenant ${tenantId} is now ${status.toUpperCase()}` });
-    } catch (e) { res.status(500).json({ error: e.message }); }
-};
-
-// List All Tenants
+// 3. Get All Tenants
 exports.getAllTenants = async (req, res) => {
     try {
-        const tenants = await Tenant.findAll({ order: [['createdAt', 'DESC']] });
+        const tenants = await Tenant.findAll();
         res.json(tenants);
     } catch (e) { res.status(500).json({ error: e.message }); }
 };
 
-// --- 3. IMPERSONATION (The "Login As" Feature) ---
+// 4. Update Tenant Status (Suspend/Active)
+exports.updateTenantStatus = async (req, res) => {
+    try {
+        const { tenantId, status } = req.body;
+        await Tenant.update({ status }, { where: { id: tenantId } });
+        res.json({ message: `Tenant ${status}` });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+};
+
+// 5. Impersonate Tenant (View School Dashboard as Owner)
 exports.impersonateTenant = async (req, res) => {
     try {
         const { tenantId } = req.body;
         
-        // Find the first Admin user in that tenant
-        // We look for a user with the 'Admin' role
-        const adminRole = await Role.findOne({ where: { tenant_id: tenantId, name: 'Admin' } });
-        if (!adminRole) return res.status(400).json({ error: 'No Admin role found for this tenant' });
-
-        const adminUser = await User.findOne({ where: { tenant_id: tenantId, role_id: adminRole.id } });
-        if (!adminUser) return res.status(404).json({ error: 'No Admin user found to impersonate' });
-
-        // Generate a standard App Token for this user
-        // Note: We use the App's Secret Key (Defined in authController logic usually, but let's hardcode the shared key here or import it)
-        const APP_SECRET_KEY = 'my_super_secret_school_key'; // Must match authController
-        
-        // Fetch permissions
-        const permissions = await adminRole.getPermissions();
-        const permNames = permissions.map(p => p.name);
+        // Find the main admin user for this tenant
+        const user = await User.findOne({ where: { tenant_id: tenantId, username: 'admin' } });
+        if (!user) return res.status(404).json({ error: 'Admin user not found for this school' });
 
         const token = jwt.sign(
-            { 
-                id: adminUser.id, 
-                role: 'Admin', 
-                permissions: permNames, 
-                tenant_id: tenantId,
-                is_impersonation: true // Audit flag
-            }, 
-            APP_SECRET_KEY, 
+            { id: user.id, tenantId: user.tenant_id, role: 'System Owner Impersonation' },
+            process.env.JWT_SECRET || 'secret_key',
             { expiresIn: '1h' }
         );
 
-        res.json({ 
-            message: `Impersonating Admin of ${tenantId}`, 
-            token, 
-            permissions: permNames,
-            tenantId: tenantId
-        });
-
+        res.json({ token, message: `Impersonating ${tenantId}` });
     } catch (e) { res.status(500).json({ error: e.message }); }
 };
 
-// --- 4. TENANT SELF-MANAGEMENT (Tenant Admin Route) ---
-// Update Own Profile (Logo/Address)
+// 6. Update Tenant Profile (Logo, etc.)
 exports.updateTenantProfile = async (req, res) => {
     try {
-        const tenantId = req.tenantId; // From Tenant Middleware
-        const { name, address, phone, email } = req.body;
-        
-        const tenant = await Tenant.findByPk(tenantId);
+        const tenant = await Tenant.findByPk(req.tenantId);
         if (!tenant) return res.status(404).json({ error: 'Tenant not found' });
 
-        if (name) tenant.name = name;
-        if (address) tenant.address = address;
-        if (phone) tenant.contact_phone = phone;
-        if (email) tenant.contact_email = email;
-
-        // Handle File Upload (Optimized by Middleware)
-        if (req.file) {
-            // Path relative to server root
-            tenant.logo_url = `/uploads/${req.file.filename}`;
-        }
+        if (req.body.name) tenant.name = req.body.name;
+        if (req.body.address) tenant.address = req.body.address;
+        if (req.file) tenant.logo_url = `/uploads/${req.file.filename}`;
 
         await tenant.save();
-        res.json({ message: 'School Profile Updated', tenant });
-
+        res.json({ message: 'Profile Updated', tenant });
     } catch (e) { res.status(500).json({ error: e.message }); }
 };
 
+// backend/controllers/platformController.js
+// APPEND THIS FUNCTION 
+
+// 7. Repair Tenant Permissions (Fix Blank Dashboard)
+exports.repairTenantPermissions = async (req, res) => {
+    const t = await sequelize.transaction();
+    try {
+        const { tenantId } = req.body;
+        
+        // Find Admin Role
+        const adminRole = await Role.findOne({ where: { tenant_id: tenantId, name: 'Admin' } });
+        if (!adminRole) throw new Error('Admin Role not found for this tenant');
+
+        // Get All Permissions
+        const allPermissions = await Permission.findAll();
+        
+        // Clear Existing
+        await RolePermission.destroy({ where: { role_id: adminRole.id }, transaction: t });
+
+        // Re-assign All
+        const permLinks = allPermissions.map(p => ({
+            role_id: adminRole.id,
+            permission_id: p.id
+        }));
+        await RolePermission.bulkCreate(permLinks, { transaction: t });
+
+        await t.commit();
+        res.json({ message: `Permissions repaired for ${tenantId}` });
+    } catch (e) {
+        await t.rollback();
+        res.status(500).json({ error: e.message });
+    }
+};
 exports.getMyTenantProfile = async (req, res) => {
     try {
         const tenant = await Tenant.findByPk(req.tenantId);

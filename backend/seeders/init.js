@@ -1,51 +1,52 @@
 // backend/seeders/init.js
 // FULL FILE CONTENT
+const Role = require('../models/Role');
+const Permission = require('../models/Permission');
+const RolePermission = require('../models/RolePermission');
+const Tenant = require('../models/Tenant');
 
-const { Permission } = require('../models/RBAC');
-
-const permissionsList = [
-    // 1. STUDENT MANAGEMENT
-    { name: 'view_students', group: 'Students' },
-    { name: 'admit_student', group: 'Students' },
-    { name: 'edit_student', group: 'Students' },
-    { name: 'withdraw_student', group: 'Students' },
-
-    // 2. ACADEMIC / RESULTS
-    { name: 'view_results', group: 'Academic' },
-    { name: 'enter_results', group: 'Academic' },
-    { name: 'approve_results', group: 'Academic' }, // VP/Principal
-    { name: 'manage_calendar', group: 'Academic' }, // Calendar & Timetable
-    { name: 'manage_subjects', group: 'Academic' },
-
-    // 3. FINANCE
-    { name: 'view_finance', group: 'Finance' },
-    { name: 'collect_fees', group: 'Finance' },
-    { name: 'manage_expenses', group: 'Finance' },
-    { name: 'approve_refunds', group: 'Finance' },
-
-    // 4. INVENTORY
-    { name: 'view_inventory', group: 'Inventory' },
-    { name: 'manage_inventory', group: 'Inventory' },
-    { name: 'sell_items', group: 'Inventory' },
-
-    // 5. SETTINGS & ROLES
-    { name: 'manage_staff', group: 'Settings' },
-    { name: 'manage_roles', group: 'Settings' },
-    { name: 'view_audit_logs', group: 'Settings' }
-];
-
-const seedPermissions = async () => {
+const seedDB = async () => {
     try {
-        for (const perm of permissionsList) {
+        // 1. Define Standard Permissions
+        const permissions = [
+            // Academic
+            { name: 'view_students', category: 'Academic', description: 'View student list and profiles' },
+            { name: 'admit_student', category: 'Academic', description: 'Admit new students' },
+            { name: 'manage_calendar', category: 'Academic', description: 'Manage sessions, terms, and timetable' },
+            { name: 'enter_results', category: 'Academic', description: 'Enter CA and Exam scores' },
+            { name: 'approve_results', category: 'Academic', description: 'Approve and publish results' },
+            
+            // Finance
+            { name: 'view_finance', category: 'Finance', description: 'View financial records' },
+            { name: 'record_payment', category: 'Finance', description: 'Record fee payments' },
+            { name: 'manage_expenses', category: 'Finance', description: 'Record expenses and salaries' },
+            
+            // Inventory
+            { name: 'view_inventory', category: 'Inventory', description: 'View inventory items' },
+            { name: 'manage_inventory', category: 'Inventory', description: 'Add/Edit stock' },
+            
+            // Admin
+            { name: 'manage_roles', category: 'Admin', description: 'Create roles and assign permissions' },
+            { name: 'manage_staff', category: 'Admin', description: 'Add and manage staff accounts' },
+            { name: 'manage_settings', category: 'Admin', description: 'Manage school profile and config' },
+        ];
+
+        // 2. Sync Permissions (Create if not exist)
+        for (const p of permissions) {
             await Permission.findOrCreate({
-                where: { name: perm.name },
-                defaults: { group: perm.group, description: `Allow user to ${perm.name.replace('_', ' ')}` }
+                where: { name: p.name },
+                defaults: p
             });
         }
-        console.log('✅ Permissions Seeded');
+        console.log(' ✅  Permissions Synced');
+
+        // Note: Actual Role creation (Admin, Teacher) happens dynamically per Tenant
+        // This seeder ensures the *Concepts* exist. 
+        // When a School is registered, we create the "Admin" role for that specific Tenant ID.
+        
     } catch (error) {
-        console.error('Permission Seeding Failed:', error);
+        console.error(' ❌  Seeding Error:', error);
     }
 };
 
-module.exports = seedPermissions;
+module.exports = seedDB;

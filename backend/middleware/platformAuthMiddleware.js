@@ -1,38 +1,38 @@
 // backend/middleware/platformAuthMiddleware.js
 // FULL FILE CONTENT
-
 const jwt = require('jsonwebtoken');
 const PlatformAdmin = require('../models/PlatformAdmin');
 
-// Distinct Secret Key for Platform Level - In prod, use process.env.PLATFORM_SECRET
-const PLATFORM_SECRET_KEY = 'super_secret_master_key_do_not_share';
-
 const platformAuthMiddleware = async (req, res, next) => {
-    try {
-        const authHeader = req.headers['authorization'];
-        const token = authHeader && authHeader.split(' ')[1];
+    // 1. Get Token
+    const authHeader = req.headers['authorization'];
+    const token = authHeader && authHeader.split(' ')[1];
 
-        if (!token) {
-            return res.status(401).json({ error: 'Platform Access Denied: No Token' });
+    if (!token) return res.status(401).json({ error: 'No Token Provided' });
+
+    try {
+        // 2. Verify Token
+        const secret = process.env.JWT_SECRET || 'secret_key';
+        const decoded = jwt.verify(token, secret);
+
+        // 3. Verify Role Claim
+        if (decoded.role !== 'System Owner' && decoded.role !== 'System Owner Impersonation') {
+            return res.status(403).json({ error: 'Access Denied: Not a Platform Admin' });
         }
 
-        jwt.verify(token, PLATFORM_SECRET_KEY, async (err, decoded) => {
-            if (err) {
-                return res.status(403).json({ error: 'Platform Access Denied: Invalid Token' });
-            }
-
-            // Verify the Admin actually exists
+        // 4. Verify User Exists in Platform Table (Double Check)
+        // Note: For impersonation, we skip this check or handle differently, 
+        // but for raw "System Owner", we check the DB.
+        if (decoded.role === 'System Owner') {
             const admin = await PlatformAdmin.findByPk(decoded.id);
-            if (!admin) {
-                return res.status(403).json({ error: 'Platform Access Revoked' });
-            }
+            if (!admin) return res.status(403).json({ error: 'Platform Account Invalid' });
+        }
 
-            req.platformUser = admin;
-            next();
-        });
-    } catch (error) {
-        return res.status(500).json({ error: 'Platform Auth Error' });
+        req.user = decoded;
+        next();
+    } catch (e) {
+        return res.status(403).json({ error: 'Session Expired or Invalid Token' });
     }
 };
 
-module.exports = { platformAuthMiddleware, PLATFORM_SECRET_KEY };
+module.exports = { platformAuthMiddleware };
